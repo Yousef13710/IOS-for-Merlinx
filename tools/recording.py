@@ -28,38 +28,46 @@ FPS = 30
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
-    data = open(sys.argv[1], 'rb').read()
+    with open(sys.argv[1], 'rb') as source:
+        data = source.read()
     magic, width, height, frames, oldest = struct.unpack_from('<8sIIII', data, 0)
     if magic not in (b'RWREC002', b'RWREC003') or not width or not height:
         sys.exit('recording.py: not a recording')
-    began = struct.unpack_from('<Q', data, 24)[0] / 1e9 if magic == b'RWREC003' else 0.0
+    began = struct.unpack_from('<Q', data, 24)[0] if magic == b'RWREC003' else 0
     size = width * height * 3
     times, offsets, at = [], [], 24 if magic == b'RWREC002' else 32
     for _ in range(frames):
         if at + 8 + size > len(data):
             break
-        times.append(struct.unpack_from('<Q', data, at)[0] / 1e9)
+        times.append(struct.unpack_from('<Q', data, at)[0])
         offsets.append(at + 8)
         at += 8 + size
     if magic == b'RWREC003' and 0 < oldest < len(times):
         # (rec_ring: the memory went round; the oldest frame is at that place, the newest just before it)
         times = times[oldest:] + times[:oldest]
         offsets = offsets[oldest:] + offsets[:oldest]
+    if not times:
+        sys.exit('recording.py: no frames in the recording')
     if '--frames' in sys.argv:
         # every frame as a picture of its own (PPM), named by when it was shown in the kernel's time, in
         # milliseconds: what the window server's lines with glframes=1 say ("f N at S.mmm s")
         folder = sys.argv[sys.argv.index('--frames') + 1]
         os.makedirs(folder, exist_ok=True)
+        counts = {}
         for t, o in zip(times, offsets):
-            with open(os.path.join(folder, f'{int((began + t) * 1000):010d}.ppm'), 'wb') as f:
+            # Keep exact nanoseconds until naming, and retain same-ms frames in ring order.
+            ms = (began + t) // 1_000_000
+            index = counts.get(ms, 0)
+            counts[ms] = index + 1
+            suffix = f'_{index:03d}' if index else ''
+            with open(os.path.join(folder, f'{ms:010d}{suffix}.ppm'), 'wb') as f:
                 f.write(b'P6 %d %d 255\n' % (width, height) + data[o:o + size])
-        print(f'{folder}: {len(times)} frames, from {began + times[0]:.3f} s to {began + times[-1]:.3f} s of the kernel\'s time')
-    first = times[0] if times else 0.0
+        print(f'{folder}: {len(times)} frames, from {(began + times[0])/1e9:.3f} s to {(began + times[-1])/1e9:.3f} s of the kernel\'s time')
+    times = [t / 1e9 for t in times]
+    first = times[0]
     if first:
         print(f'recording.py: the frames kept begin at {first:.3f} s of the recording (rec_ring)')
         times = [t - first for t in times]
-    if not times:
-        sys.exit('recording.py: no frames in the recording')
     real = times[-1]
     if '--max-hold' in sys.argv:
         hold = float(sys.argv[sys.argv.index('--max-hold') + 1])
